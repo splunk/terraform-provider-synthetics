@@ -15,11 +15,19 @@
 package synthetics
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	sc2 "github.com/splunk/syntheticsclient/v3/syntheticsclientv2"
 )
 
@@ -415,5 +423,141 @@ func TestBuildHttpV2UpdateClearsRemovedCertificateID(t *testing.T) {
 	}
 	if input.Value != nil {
 		t.Fatalf("certificate ID update value = %#v, want nil", *input.Value)
+	}
+}
+
+func TestHTTPCheckV2CaptureLifecycle(t *testing.T) {
+	if os.Getenv("SYNTHETICS_TEST_TERRAFORM_CLI") != "1" {
+		t.Skip("set SYNTHETICS_TEST_TERRAFORM_CLI=1 to exercise Terraform CLI")
+	}
+	binary := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	if binary == "" {
+		binary = "terraform"
+	}
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TF_ACC_TERRAFORM_PATH", path)
+
+	for _, test := range []struct {
+		name, nextName, choice, wantCapture string
+		available                           bool
+	}{
+		{name: "import with capture unavailable", nextName: "renamed", wantCapture: "true"},
+		{name: "set visible capture Off", nextName: "original", choice: "capture_headers_and_bodies = false", wantCapture: "false", available: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const address = "synthetics_create_http_check_v2.check"
+			const captureAttr = "test.0.capture_headers_and_bodies"
+			var mu sync.Mutex
+			name, capture, exists := "original", true, true
+			writes := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if r.URL.Path != "/v2/synthetics/tests/http/42" || !exists {
+					http.NotFound(w, r)
+					return
+				}
+				switch r.Method {
+				case http.MethodGet:
+					check := map[string]interface{}{
+						"id": 42, "name": name, "type": "http", "url": "https://example.com",
+						"requestMethod": "GET", "frequency": 5, "active": true,
+						"locationIds": []string{"aws-us-east-1"}, "verifyCertificates": true,
+						"schedulingStrategy": "round_robin", "createdAt": "2026-10-21T12:00:00Z",
+					}
+					if test.available {
+						check["captureHeadersAndBodies"] = capture
+					}
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"test": check})
+				case http.MethodPut:
+					var body struct {
+						Test struct {
+							Name    string          `json:"name"`
+							Capture json.RawMessage `json:"captureHeadersAndBodies"`
+						} `json:"test"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						http.Error(w, "invalid check", http.StatusBadRequest)
+						return
+					}
+					if test.available && string(body.Test.Capture) != "false" || !test.available && body.Test.Capture != nil {
+						t.Errorf("unexpected capture on update: %q", body.Test.Capture)
+						http.Error(w, "unexpected capture choice", http.StatusUnprocessableEntity)
+						return
+					}
+					name, capture = body.Test.Name, !test.available
+					writes++
+					w.WriteHeader(http.StatusOK)
+				case http.MethodDelete:
+					exists = false
+					w.WriteHeader(http.StatusNoContent)
+				default:
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
+				}
+			}))
+			defer server.Close()
+
+			config := func(name, capture string) string {
+				return fmt.Sprintf(`
+provider "synthetics" {
+  apikey = "fixture-token"
+  realm  = "local"
+  apiurl = %q
+}
+
+resource "synthetics_create_http_check_v2" "check" {
+  test {
+    name = %q
+    %s
+    active = true
+    frequency = 5
+    location_ids = ["aws-us-east-1"]
+    request_method = "GET"
+    url = "https://example.com"
+    verify_certificates = true
+  }
+}
+`, server.URL, name, capture)
+			}
+			initial := config("original", "")
+			steps := []resource.TestStep{
+				{
+					Config: initial, ResourceName: address, ImportState: true, ImportStateId: "42", ImportStatePersist: true,
+					ImportStateCheck: func(states []*terraform.InstanceState) error {
+						if len(states) != 1 || states[0].ID != "42" || states[0].Attributes[captureAttr] != "true" {
+							return fmt.Errorf("expected imported check 42 with capture On, got %v", states)
+						}
+						return nil
+					},
+				},
+				{Config: initial, PlanOnly: true},
+				{
+					Config: config(test.nextName, test.choice),
+					Check: resource.ComposeTestCheckFunc(
+						resource.TestCheckResourceAttr(address, "id", "42"),
+						resource.TestCheckResourceAttr(address, "test.0.name", test.nextName),
+						resource.TestCheckResourceAttr(address, captureAttr, test.wantCapture),
+					),
+				},
+			}
+			if test.available {
+				steps = append(steps, resource.TestStep{ResourceName: address, ImportState: true, ImportStateVerify: true})
+			}
+			resource.UnitTest(t, resource.TestCase{
+				ProviderFactories: map[string]func() (*schema.Provider, error){
+					"synthetics": func() (*schema.Provider, error) { return Provider(), nil },
+				},
+				Steps: steps,
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if writes != 1 {
+				t.Errorf("got %d PUT requests, want one", writes)
+			}
+		})
 	}
 }
