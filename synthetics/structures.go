@@ -776,6 +776,8 @@ func flattenHttpV2Read(checkHttpV2 *sc2.HttpCheckV2ResponseWithNullablePort) []i
 
 	httpV2["active"] = checkHttpV2.Test.Active
 	httpV2["automatic_retries"] = checkHttpV2.Test.Automaticretries
+	capture := checkHttpV2.Test.CaptureHeadersAndBodies
+	httpV2["capture_headers_and_bodies"] = capture == nil || *capture
 
 	if checkHttpV2.Test.Frequency != 0 {
 		httpV2["frequency"] = checkHttpV2.Test.Frequency
@@ -841,6 +843,8 @@ func flattenHttpV2Data(checkHttpV2 *sc2.HttpCheckV2ResponseWithNullablePort) []i
 
 	httpV2["active"] = checkHttpV2.Test.Active
 	httpV2["automatic_retries"] = checkHttpV2.Test.Automaticretries
+	capture := checkHttpV2.Test.CaptureHeadersAndBodies
+	httpV2["capture_headers_and_bodies"] = capture == nil || *capture
 
 	if checkHttpV2.Test.Frequency != 0 {
 		httpV2["frequency"] = checkHttpV2.Test.Frequency
@@ -1843,6 +1847,8 @@ func buildHttpV2Data(d *schema.ResourceData) sc2.HttpCheckV2InputWithNullablePor
 			httpv2.Test.Automaticretries = http["automatic_retries"].(int)
 			httpv2.Test.SchedulingStrategy = http["scheduling_strategy"].(string)
 			httpv2.Test.Active = http["active"].(bool)
+			captureHeadersAndBodies := http["capture_headers_and_bodies"].(bool)
+			httpv2.Test.CaptureHeadersAndBodies = &captureHeadersAndBodies
 			httpv2.Test.RequestMethod = http["request_method"].(string)
 			httpv2.Test.Body = http["body"].(string)
 			httpv2.Test.Verifycertificates = http["verify_certificates"].(bool)
@@ -1858,6 +1864,43 @@ func buildHttpV2Data(d *schema.ResourceData) sc2.HttpCheckV2InputWithNullablePor
 		}
 	}
 	return httpv2
+}
+
+// Raw values preserve presence: SDK field readers can turn a missing prior
+// Boolean into false. Unknown raw input must not hide an explicit request.
+func httpV2CaptureHeadersAndBodiesRawValue(raw cty.Value) cty.Value {
+	unknown := cty.UnknownVal(cty.Bool)
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute("test") {
+		return unknown
+	}
+	test := raw.GetAttr("test")
+	if test.IsNull() || !test.IsKnown() || !test.CanIterateElements() {
+		return unknown
+	}
+	it := test.ElementIterator()
+	if !it.Next() {
+		return unknown
+	}
+	_, block := it.Element()
+	if block.IsNull() || !block.IsKnown() || !block.Type().IsObjectType() {
+		return unknown
+	}
+	if !block.Type().HasAttribute("capture_headers_and_bodies") {
+		return cty.NullVal(cty.Bool)
+	}
+	value := block.GetAttr("capture_headers_and_bodies")
+	if !value.Type().Equals(cty.Bool) {
+		return unknown
+	}
+	return value
+}
+
+func httpV2OmitCaptureUpdate(rawConfig, rawState cty.Value, expected *bool) bool {
+	if httpV2CaptureHeadersAndBodiesRawValue(rawConfig).IsNull() {
+		return true
+	}
+	prior := httpV2CaptureHeadersAndBodiesRawValue(rawState)
+	return expected != nil && prior.IsKnown() && !prior.IsNull() && prior.True() == *expected
 }
 
 func httpV2PortFromResourceData(d *schema.ResourceData) sc2.NullableInt {

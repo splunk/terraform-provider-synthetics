@@ -17,6 +17,7 @@ package synthetics
 import (
 	"context"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -30,6 +31,7 @@ import (
 
 func resourceHttpCheckV2() *schema.Resource {
 	return &schema.Resource{
+		Description:   "Manages a Splunk Synthetics HTTP check.",
 		CreateContext: resourceHttpCheckV2Create,
 		ReadContext:   resourceHttpCheckV2Read,
 		UpdateContext: resourceHttpCheckV2Update,
@@ -37,9 +39,10 @@ func resourceHttpCheckV2() *schema.Resource {
 
 		Schema: map[string]*schema.Schema{
 			"test": {
-				Type:     schema.TypeSet,
-				Required: true,
-				MaxItems: 1,
+				Type:             schema.TypeSet,
+				Required:         true,
+				MaxItems:         1,
+				DiffSuppressFunc: suppressHTTPCaptureOmissionDiff,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"id": {
@@ -66,6 +69,12 @@ func resourceHttpCheckV2() *schema.Resource {
 						"url": {
 							Type:     schema.TypeString,
 							Required: true,
+						},
+						"capture_headers_and_bodies": {
+							Type:        schema.TypeBool,
+							Optional:    true,
+							Computed:    true,
+							Description: "Whether the HTTP check captures request and response headers and bodies. Omitting this field on creation uses the API default (true). Omitting it on update preserves the saved choice. If the API omits the value on read, Terraform shows true.",
 						},
 						"port": {
 							Type:         schema.TypeInt,
@@ -214,12 +223,39 @@ func resourceHttpCheckV2() *schema.Resource {
 	}
 }
 
+// The SDK hashes omitted optional Booleans as false in a set. Compare
+// using the saved choice to avoid a spurious diff when capture is omitted.
+func suppressHTTPCaptureOmissionDiff(_, _, _ string, d *schema.ResourceData) bool {
+	rawConfig := d.GetRawConfig()
+	if d.Id() == "" || !rawConfig.IsWhollyKnown() || !httpV2CaptureHeadersAndBodiesRawValue(rawConfig).IsNull() {
+		return false
+	}
+
+	before, after := d.GetChange("test")
+	oldSet, oldOK := before.(*schema.Set)
+	newSet, newOK := after.(*schema.Set)
+	if !oldOK || !newOK || oldSet == nil || newSet == nil || oldSet.Len() != 1 || newSet.Len() != 1 {
+		return false
+	}
+	oldBlock, oldOK := oldSet.List()[0].(map[string]interface{})
+	newBlock, newOK := newSet.List()[0].(map[string]interface{})
+	if !oldOK || !newOK {
+		return false
+	}
+	normalized := maps.Clone(newBlock)
+	normalized["capture_headers_and_bodies"] = oldBlock["capture_headers_and_bodies"]
+	return oldSet.Contains(normalized)
+}
+
 func resourceHttpCheckV2Create(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics { // coverage-ignore: calls the live Splunk Observability Synthetics API; covered by TestAcc* acceptance tests, not unit tests
 	c := meta.(*sc2.Client)
 
 	var diags diag.Diagnostics
 
 	checkData := processHttpCheckV2Items(d)
+	if httpV2CaptureHeadersAndBodiesRawValue(d.GetRawConfig()).IsNull() {
+		checkData.Test.CaptureHeadersAndBodies = nil
+	}
 
 	o, _, err := c.CreateHttpCheckV2WithNullablePort(&checkData)
 	if err != nil {
@@ -293,6 +329,9 @@ func resourceHttpCheckV2Update(ctx context.Context, d *schema.ResourceData, meta
 	checkData := processHttpCheckV2Items(d)
 	oldRaw, newRaw := d.GetChange("test")
 	checkData.Test.CertificateID = buildHttpV2CertificateIDForUpdate(firstMapFromList(oldRaw), firstMapFromList(newRaw))
+	if httpV2OmitCaptureUpdate(d.GetRawConfig(), d.GetRawState(), checkData.Test.CaptureHeadersAndBodies) {
+		checkData.Test.CaptureHeadersAndBodies = nil
+	}
 
 	checkIdString, err := strconv.Atoi(checkID)
 	if err != nil {
