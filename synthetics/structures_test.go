@@ -665,7 +665,6 @@ func TestBuildHttpV2DataPreservesCaptureHeadersAndBodies(t *testing.T) {
 		configured  *bool
 		want        bool
 	}{
-		{name: "default with port omitted", want: true},
 		{name: "explicit false with port omitted", configured: boolPointer(false), want: false},
 		{name: "explicit true with port", includePort: true, port: 8443, configured: boolPointer(true), want: true},
 		{name: "explicit false with port", includePort: true, port: 8443, configured: boolPointer(false), want: false},
@@ -690,13 +689,19 @@ func TestBuildHttpV2DataPreservesCaptureHeadersAndBodies(t *testing.T) {
 	}
 }
 
-func TestHttpV2UpdateCaptureWithMissingPriorChoice(t *testing.T) {
+func TestHttpV2UpdateCaptureOmission(t *testing.T) {
 	missing := httpV2RawConfigForPortTest(cty.EmptyObjectVal)
 	off := httpV2RawConfigForPortTest(cty.ObjectVal(map[string]cty.Value{
 		"capture_headers_and_bodies": cty.False,
 	}))
 	if !httpV2OmitCaptureUpdate(missing, missing, boolPointer(true)) {
 		t.Fatal("omitted config and missing prior capture must skip the field")
+	}
+	if !httpV2OmitCaptureUpdate(missing, off, boolPointer(false)) {
+		t.Fatal("omitted config must leave saved Off untouched")
+	}
+	if !httpV2OmitCaptureUpdate(off, off, boolPointer(false)) {
+		t.Fatal("an unchanged explicit choice must skip the field")
 	}
 	if httpV2OmitCaptureUpdate(off, missing, boolPointer(false)) {
 		t.Fatal("missing prior capture must not suppress explicit Off")
@@ -726,8 +731,8 @@ func TestFlattenHttpV2CaptureHeadersAndBodies(t *testing.T) {
 func TestHttpV2CaptureHeadersAndBodiesSchemas(t *testing.T) {
 	resourceTestSchema := resourceHttpCheckV2().Schema["test"].Elem.(*schema.Resource).Schema
 	resourceCaptureSchema := resourceTestSchema["capture_headers_and_bodies"]
-	if resourceCaptureSchema == nil || resourceCaptureSchema.Type != schema.TypeBool || !resourceCaptureSchema.Optional || resourceCaptureSchema.Default != true {
-		t.Fatalf("resource capture_headers_and_bodies schema = %#v, want optional bool default true", resourceCaptureSchema)
+	if resourceCaptureSchema == nil || resourceCaptureSchema.Type != schema.TypeBool || !resourceCaptureSchema.Optional || !resourceCaptureSchema.Computed || resourceCaptureSchema.Default != nil {
+		t.Fatalf("resource capture_headers_and_bodies schema = %#v, want optional computed bool without a Terraform default", resourceCaptureSchema)
 	}
 
 	dataSourceTestSchema := dataSourceHttpCheckV2().Schema["test"].Elem.(*schema.Resource).Schema
