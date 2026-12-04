@@ -17,6 +17,7 @@ package synthetics
 import (
 	"context"
 	"log"
+	"maps"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -38,9 +39,10 @@ func resourceHttpCheckV2() *schema.Resource {
 
 		Schema: map[string]*schema.Schema{
 			"test": {
-				Type:     schema.TypeSet,
-				Required: true,
-				MaxItems: 1,
+				Type:             schema.TypeSet,
+				Required:         true,
+				MaxItems:         1,
+				DiffSuppressFunc: suppressHTTPCaptureOmissionDiff,
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"id": {
@@ -71,8 +73,8 @@ func resourceHttpCheckV2() *schema.Resource {
 						"capture_headers_and_bodies": {
 							Type:        schema.TypeBool,
 							Optional:    true,
-							Default:     true,
-							Description: "Whether the HTTP check captures request and response headers and bodies. Defaults to true. Omitting it on creation uses the API default. If the API omits the value on read, Terraform shows true.",
+							Computed:    true,
+							Description: "Whether the HTTP check captures request and response headers and bodies. Omitting this field on creation uses the API default (true). Omitting it on update preserves the saved choice. If the API omits the value on read, Terraform shows true.",
 						},
 						"port": {
 							Type:         schema.TypeInt,
@@ -219,6 +221,30 @@ func resourceHttpCheckV2() *schema.Resource {
 			StateContext: schema.ImportStatePassthroughContext,
 		},
 	}
+}
+
+// The SDK hashes omitted optional Booleans as false in a set. Compare
+// using the saved choice to avoid a spurious diff when capture is omitted.
+func suppressHTTPCaptureOmissionDiff(_, _, _ string, d *schema.ResourceData) bool {
+	rawConfig := d.GetRawConfig()
+	if d.Id() == "" || !rawConfig.IsWhollyKnown() || !httpV2CaptureHeadersAndBodiesRawValue(rawConfig).IsNull() {
+		return false
+	}
+
+	before, after := d.GetChange("test")
+	oldSet, oldOK := before.(*schema.Set)
+	newSet, newOK := after.(*schema.Set)
+	if !oldOK || !newOK || oldSet == nil || newSet == nil || oldSet.Len() != 1 || newSet.Len() != 1 {
+		return false
+	}
+	oldBlock, oldOK := oldSet.List()[0].(map[string]interface{})
+	newBlock, newOK := newSet.List()[0].(map[string]interface{})
+	if !oldOK || !newOK {
+		return false
+	}
+	normalized := maps.Clone(newBlock)
+	normalized["capture_headers_and_bodies"] = oldBlock["capture_headers_and_bodies"]
+	return oldSet.Contains(normalized)
 }
 
 func resourceHttpCheckV2Create(ctx context.Context, d *schema.ResourceData, meta interface{}) diag.Diagnostics { // coverage-ignore: calls the live Splunk Observability Synthetics API; covered by TestAcc* acceptance tests, not unit tests

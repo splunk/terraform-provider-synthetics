@@ -77,7 +77,7 @@ Optional:
 
 - `automatic_retries` (Number)
 - `body` (String)
-- `capture_headers_and_bodies` (Boolean) Whether the HTTP check captures request and response headers and bodies. Defaults to true. Omitting it on creation uses the API default. If the API omits the value on read, Terraform shows true.
+- `capture_headers_and_bodies` (Boolean) Whether the HTTP check captures request and response headers and bodies. Omitting this field on creation uses the API default (true). Omitting it on update preserves the saved choice. If the API omits the value on read, Terraform shows true.
 - `certificate_id` (Number)
 - `custom_properties` (Block Set) (see [below for nested schema](#nestedblock--test--custom_properties))
 - `headers` (Block Set) (see [below for nested schema](#nestedblock--test--headers))

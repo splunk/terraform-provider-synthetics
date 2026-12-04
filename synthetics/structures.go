@@ -1896,14 +1896,11 @@ func httpV2CaptureHeadersAndBodiesRawValue(raw cty.Value) cty.Value {
 }
 
 func httpV2OmitCaptureUpdate(rawConfig, rawState cty.Value, expected *bool) bool {
-	prior := httpV2CaptureHeadersAndBodiesRawValue(rawState)
-	priorKnown := prior.IsKnown() && !prior.IsNull()
 	if httpV2CaptureHeadersAndBodiesRawValue(rawConfig).IsNull() {
-		// An omitted choice leaves capture untouched unless the default On
-		// replaces a previously visible Off choice.
-		return !priorKnown || prior.True()
+		return true
 	}
-	return expected != nil && priorKnown && prior.True() == *expected
+	prior := httpV2CaptureHeadersAndBodiesRawValue(rawState)
+	return expected != nil && prior.IsKnown() && !prior.IsNull() && prior.True() == *expected
 }
 
 func httpV2PortFromResourceData(d *schema.ResourceData) sc2.NullableInt {
