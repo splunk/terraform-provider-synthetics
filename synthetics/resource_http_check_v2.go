@@ -30,6 +30,7 @@ import (
 
 func resourceHttpCheckV2() *schema.Resource {
 	return &schema.Resource{
+		Description:   "Manages a Splunk Synthetics HTTP check.",
 		CreateContext: resourceHttpCheckV2Create,
 		ReadContext:   resourceHttpCheckV2Read,
 		UpdateContext: resourceHttpCheckV2Update,
@@ -66,6 +67,12 @@ func resourceHttpCheckV2() *schema.Resource {
 						"url": {
 							Type:     schema.TypeString,
 							Required: true,
+						},
+						"capture_headers_and_bodies": {
+							Type:        schema.TypeBool,
+							Optional:    true,
+							Default:     true,
+							Description: "Whether the HTTP check captures request and response headers and bodies. Defaults to true. Omitting it on creation uses the API default. If the API omits the value on read, Terraform shows true.",
 						},
 						"port": {
 							Type:         schema.TypeInt,
@@ -220,6 +227,9 @@ func resourceHttpCheckV2Create(ctx context.Context, d *schema.ResourceData, meta
 	var diags diag.Diagnostics
 
 	checkData := processHttpCheckV2Items(d)
+	if httpV2CaptureHeadersAndBodiesRawValue(d.GetRawConfig()).IsNull() {
+		checkData.Test.CaptureHeadersAndBodies = nil
+	}
 
 	o, _, err := c.CreateHttpCheckV2WithNullablePort(&checkData)
 	if err != nil {
@@ -293,6 +303,9 @@ func resourceHttpCheckV2Update(ctx context.Context, d *schema.ResourceData, meta
 	checkData := processHttpCheckV2Items(d)
 	oldRaw, newRaw := d.GetChange("test")
 	checkData.Test.CertificateID = buildHttpV2CertificateIDForUpdate(firstMapFromList(oldRaw), firstMapFromList(newRaw))
+	if httpV2OmitCaptureUpdate(d.GetRawConfig(), d.GetRawState(), checkData.Test.CaptureHeadersAndBodies) {
+		checkData.Test.CaptureHeadersAndBodies = nil
+	}
 
 	checkIdString, err := strconv.Atoi(checkID)
 	if err != nil {

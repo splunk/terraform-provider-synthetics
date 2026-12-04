@@ -109,6 +109,11 @@ func dataSourceHttpCheckV2() *schema.Resource {
 							Type:     schema.TypeString,
 							Computed: true,
 						},
+						"capture_headers_and_bodies": {
+							Type:        schema.TypeBool,
+							Computed:    true,
+							Description: "Whether the HTTP check captures request and response headers and bodies. Defaults to true when the API omits the value.",
+						},
 						"port": {
 							Type:        schema.TypeInt,
 							Computed:    true,
