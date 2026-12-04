@@ -50,6 +50,7 @@ Read-Only:
 - `active` (Boolean)
 - `automatic_retries` (Number)
 - `body` (String)
+- `capture_headers_and_bodies` (Boolean) Whether the HTTP check captures request and response headers and bodies. Defaults to true when the API omits the value.
 - `certificate_id` (Number)
 - `created_at` (String)
 - `created_by` (String)
