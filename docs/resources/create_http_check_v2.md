@@ -3,12 +3,12 @@
 page_title: "synthetics_create_http_check_v2 Resource - terraform-provider-synthetics"
 subcategory: ""
 description: |-
-  
+  Manages a Splunk Synthetics HTTP check.
 ---
 
 # synthetics_create_http_check_v2 (Resource)
 
-
+Manages a Splunk Synthetics HTTP check.
 
 ## Example Usage
 
@@ -19,32 +19,33 @@ variable "client_certificate_id" {
 
 resource "synthetics_create_http_check_v2" "http_v2_foo_check" {
   test {
-    active = true 
-    frequency = 10
-    location_ids = ["aws-us-east-1","aws-ap-northeast-3"]
-    name = "Terraform1 - HTTP V2 Checkaroo"
-    type = "http"
-    url = "https://www.splunk.com"
-    port = 443
-    scheduling_strategy = "round_robin"
+    active                     = true
+    capture_headers_and_bodies = false
+    frequency                  = 10
+    location_ids               = ["aws-us-east-1", "aws-ap-northeast-3"]
+    name                       = "Terraform1 - HTTP V2 Checkaroo"
+    type                       = "http"
+    url                        = "https://www.splunk.com"
+    port                       = 443
+    scheduling_strategy        = "round_robin"
     custom_properties {
-			key = "key"
-			value = "value"
-		}
-    request_method = "GET"
-    certificate_id = var.client_certificate_id
+      key   = "key"
+      value = "value"
+    }
+    request_method      = "GET"
+    certificate_id      = var.client_certificate_id
     verify_certificates = true
-    user_agent = "Another User of Agents"
-    body = null
+    user_agent          = "Another User of Agents"
+    body                = null
     headers {
-      name = "Synthetic_transaction_1"
+      name  = "Synthetic_transaction_1"
       value = "batmab is the mab"
     }
     headers {
-      name = "back_transaction_1"
+      name  = "back_transaction_1"
       value = "peeko"
     }
-  }    
+  }
 }
 ```
 
@@ -76,6 +77,7 @@ Optional:
 
 - `automatic_retries` (Number)
 - `body` (String)
+- `capture_headers_and_bodies` (Boolean) Whether the HTTP check captures request and response headers and bodies. Omitting this field on creation uses the API default (true). Omitting it on update preserves the saved choice. If the API omits the value on read, Terraform shows true.
 - `certificate_id` (Number)
 - `custom_properties` (Block Set) (see [below for nested schema](#nestedblock--test--custom_properties))
 - `headers` (Block Set) (see [below for nested schema](#nestedblock--test--headers))

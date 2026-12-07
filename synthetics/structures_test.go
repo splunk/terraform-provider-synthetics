@@ -657,6 +657,95 @@ func TestBuildHttpV2DataPreservesExplicitZeroPort(t *testing.T) {
 	}
 }
 
+func TestBuildHttpV2DataPreservesCaptureHeadersAndBodies(t *testing.T) {
+	tests := []struct {
+		name        string
+		includePort bool
+		port        int
+		configured  *bool
+		want        bool
+	}{
+		{name: "explicit false with port omitted", configured: boolPointer(false), want: false},
+		{name: "explicit true with port", includePort: true, port: 8443, configured: boolPointer(true), want: true},
+		{name: "explicit false with port", includePort: true, port: 8443, configured: boolPointer(false), want: false},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			d := httpV2ResourceDataForPortTest(t, test.includePort, test.port)
+			if test.configured != nil {
+				block := d.Get("test").(*schema.Set).List()[0].(map[string]interface{})
+				block["capture_headers_and_bodies"] = *test.configured
+				if err := d.Set("test", []interface{}{block}); err != nil {
+					t.Fatalf("set capture_headers_and_bodies: %s", err)
+				}
+			}
+
+			got := buildHttpV2Data(d)
+			if got.Test.CaptureHeadersAndBodies == nil || *got.Test.CaptureHeadersAndBodies != test.want {
+				t.Fatalf("CaptureHeadersAndBodies = %#v, want pointer to %t", got.Test.CaptureHeadersAndBodies, test.want)
+			}
+		})
+	}
+}
+
+func TestHttpV2UpdateCaptureOmission(t *testing.T) {
+	missing := httpV2RawConfigForPortTest(cty.EmptyObjectVal)
+	off := httpV2RawConfigForPortTest(cty.ObjectVal(map[string]cty.Value{
+		"capture_headers_and_bodies": cty.False,
+	}))
+	if !httpV2OmitCaptureUpdate(missing, missing, boolPointer(true)) {
+		t.Fatal("omitted config and missing prior capture must skip the field")
+	}
+	if !httpV2OmitCaptureUpdate(missing, off, boolPointer(false)) {
+		t.Fatal("omitted config must leave saved Off untouched")
+	}
+	if !httpV2OmitCaptureUpdate(off, off, boolPointer(false)) {
+		t.Fatal("an unchanged explicit choice must skip the field")
+	}
+	if httpV2OmitCaptureUpdate(off, missing, boolPointer(false)) {
+		t.Fatal("missing prior capture must not suppress explicit Off")
+	}
+}
+
+func TestFlattenHttpV2CaptureHeadersAndBodies(t *testing.T) {
+	for _, capture := range []*bool{nil, boolPointer(false), boolPointer(true)} {
+		check := &sc2.HttpCheckV2ResponseWithNullablePort{}
+		check.Test.CaptureHeadersAndBodies = capture
+		want := capture == nil || *capture
+		for _, test := range []struct {
+			name string
+			data []interface{}
+		}{
+			{"resource", flattenHttpV2Read(check)},
+			{"data source", flattenHttpV2Data(check)},
+		} {
+			got := test.data[0].(map[string]interface{})["capture_headers_and_bodies"]
+			if got != want {
+				t.Errorf("%s capture = %#v, want %t", test.name, got, want)
+			}
+		}
+	}
+}
+
+func TestHttpV2CaptureHeadersAndBodiesSchemas(t *testing.T) {
+	resourceTestSchema := resourceHttpCheckV2().Schema["test"].Elem.(*schema.Resource).Schema
+	resourceCaptureSchema := resourceTestSchema["capture_headers_and_bodies"]
+	if resourceCaptureSchema == nil || resourceCaptureSchema.Type != schema.TypeBool || !resourceCaptureSchema.Optional || !resourceCaptureSchema.Computed || resourceCaptureSchema.Default != nil {
+		t.Fatalf("resource capture_headers_and_bodies schema = %#v, want optional computed bool without a Terraform default", resourceCaptureSchema)
+	}
+
+	dataSourceTestSchema := dataSourceHttpCheckV2().Schema["test"].Elem.(*schema.Resource).Schema
+	dataSourceCaptureSchema := dataSourceTestSchema["capture_headers_and_bodies"]
+	if dataSourceCaptureSchema == nil || dataSourceCaptureSchema.Type != schema.TypeBool || !dataSourceCaptureSchema.Computed {
+		t.Fatalf("data source capture_headers_and_bodies schema = %#v, want computed bool", dataSourceCaptureSchema)
+	}
+}
+
+func boolPointer(value bool) *bool {
+	return &value
+}
+
 func TestBuildHttpV2DataPreservesConfiguredPortAndCertificate(t *testing.T) {
 	d := httpV2ResourceDataForPortTest(t, true, 443)
 	test := d.Get("test").(*schema.Set).List()[0].(map[string]interface{})
