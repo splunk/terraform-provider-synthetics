@@ -438,7 +438,7 @@ func TestAPISetupConcealLifecycle(t *testing.T) {
 				const collection = "/v2/synthetics/v2/tests/api"
 				if r.Method == http.MethodPost {
 					if r.URL.Path != collection || exists {
-						http.Error(w, "unexpected create", 400)
+						http.Error(w, "unexpected create", http.StatusBadRequest)
 						return
 					}
 				} else if r.URL.Path != collection+"/42" || !exists {
@@ -452,7 +452,7 @@ func TestAPISetupConcealLifecycle(t *testing.T) {
 						Test map[string]interface{} `json:"test"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-						http.Error(w, "invalid body", 400)
+						http.Error(w, "invalid body", http.StatusBadRequest)
 						return
 					}
 					requests := body.Test["requests"].([]interface{})
@@ -478,7 +478,7 @@ func TestAPISetupConcealLifecycle(t *testing.T) {
 					w.WriteHeader(http.StatusNoContent)
 					return
 				default:
-					http.Error(w, "unexpected method", 405)
+					http.Error(w, "unexpected method", http.StatusMethodNotAllowed)
 					return
 				}
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{"test": check})
