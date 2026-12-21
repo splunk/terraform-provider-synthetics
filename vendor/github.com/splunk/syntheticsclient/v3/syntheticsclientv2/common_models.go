@@ -224,13 +224,14 @@ type Configuration struct {
 type Headers map[string]interface{}
 
 type Setup struct {
-	Extractor string `json:"extractor,omitempty"`
-	Name      string `json:"name,omitempty"`
-	Source    string `json:"source,omitempty"`
-	Type      string `json:"type,omitempty"`
-	Variable  string `json:"variable,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Value     string `json:"value,omitempty"`
+	ConcealValue *bool  `json:"concealValue,omitempty"`
+	Extractor    string `json:"extractor,omitempty"`
+	Name         string `json:"name,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Type         string `json:"type,omitempty"`
+	Variable     string `json:"variable,omitempty"`
+	Code         string `json:"code,omitempty"`
+	Value        string `json:"value,omitempty"`
 }
 
 type Validations struct {
