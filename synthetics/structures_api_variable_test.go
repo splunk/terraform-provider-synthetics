@@ -15,6 +15,11 @@
 package synthetics
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"testing"
 	"time"
 
@@ -933,5 +938,116 @@ func TestBuildRequestsDataEmptySlice(t *testing.T) {
 	got := buildRequestsData(requests)
 	if len(got) != 0 {
 		t.Fatalf("Requests len = %d, want 0", len(got))
+	}
+}
+
+func TestAPISetupConcealMapping(t *testing.T) {
+	for _, stepType := range []string{"save", "javascript", "extract_json", "extract_html", "extract_xml"} {
+		t.Run(stepType, func(t *testing.T) {
+			concealed, visible := true, false
+			steps := []sc2.Setup{{Type: stepType}, {Type: stepType, ConcealValue: &concealed}, {Type: stepType, ConcealValue: &visible}}
+			flattened := flattenSetupData(&steps)
+			for i, want := range []interface{}{nil, true, false} {
+				step := flattened[i].(map[string]interface{})
+				if got := step["conceal_value"]; got != want || step["type"] != stepType {
+					t.Fatalf("read mapping %d=%v, want conceal_value %v and type %s", i, step, want, stepType)
+				}
+			}
+		})
+	}
+}
+
+func TestAPISetupConcealRequestPayload(t *testing.T) {
+	choices := [][]interface{}{{nil, true, false}, {false, nil, true}}
+	var requests []interface{}
+	var rawRequests []cty.Value
+	for _, row := range choices {
+		var steps []interface{}
+		var rawSteps []cty.Value
+		for _, choice := range row {
+			step := map[string]interface{}{"type": "save", "value": "sample", "variable": "saved"}
+			rawChoice := cty.NullVal(cty.Bool)
+			if choice != nil {
+				step["conceal_value"] = choice
+				rawChoice = cty.BoolVal(choice.(bool))
+			}
+			steps = append(steps, step)
+			rawSteps = append(rawSteps, cty.ObjectVal(map[string]cty.Value{"conceal_value": rawChoice}))
+		}
+		requests = append(requests, map[string]interface{}{"setup": steps, "configuration": []interface{}{map[string]interface{}{"url": "https://example.com", "request_method": "GET"}}})
+		rawRequests = append(rawRequests, cty.ObjectVal(map[string]cty.Value{"setup": cty.ListVal(rawSteps)}))
+	}
+	config := terraform.NewResourceConfigRaw(map[string]interface{}{"test": []interface{}{map[string]interface{}{
+		"name": "mixed", "active": true, "device_id": 1, "frequency": 5, "location_ids": []interface{}{"aws-us-east-1"}, "requests": requests,
+	}}})
+	sm := schema.InternalMap(resourceApiCheckV2().Schema)
+	diff, err := sm.Diff(context.Background(), nil, config, nil, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff.RawConfig = cty.ObjectVal(map[string]cty.Value{"test": cty.SetVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("mixed"), "requests": cty.ListVal(rawRequests)})})})
+	data, err := sm.Data(nil, diff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := processApiCheckV2Items(data)
+	wire, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Test struct {
+			Requests []struct {
+				Setup []map[string]interface{} `json:"setup"`
+			} `json:"requests"`
+		} `json:"test"`
+	}
+	if err := json.Unmarshal(wire, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded.Test.Requests) != len(choices) {
+		t.Fatalf("requests=%s", wire)
+	}
+	for i, row := range choices {
+		if len(decoded.Test.Requests[i].Setup) != len(row) {
+			t.Fatalf("setup=%s", wire)
+		}
+		for j, want := range row {
+			got, present := decoded.Test.Requests[i].Setup[j]["concealValue"]
+			if present != (want != nil) || got != want {
+				t.Fatalf("request %d setup %d concealValue=%v present=%v, want %v; payload %s", i, j, got, present, want, wire)
+			}
+		}
+	}
+}
+
+func TestAPISetupConcealRawConfig(t *testing.T) {
+	for _, value := range []cty.Value{cty.NullVal(cty.Bool), cty.False, cty.True, cty.UnknownVal(cty.Bool)} {
+		t.Run(fmt.Sprint(value), func(t *testing.T) {
+			block := func(name string, choice cty.Value) cty.Value {
+				return cty.ObjectVal(map[string]cty.Value{
+					"name": cty.StringVal(name), "requests": cty.ListVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{
+						"setup": cty.ListVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{"conceal_value": choice})}),
+					})}),
+				})
+			}
+			raw := cty.ObjectVal(map[string]cty.Value{"test": cty.SetVal([]cty.Value{block("other", cty.True), block("selected", value)})})
+			got := apiV2SetupConcealValueFromConfig(raw, "selected", 0, 0)
+			if value.IsNull() || !value.IsKnown() {
+				if got != nil {
+					t.Fatalf("absent/unknown value produced %v", *got)
+				}
+			} else if got == nil || *got != value.True() {
+				t.Fatalf("configured %v produced %v", value, got)
+			}
+			if got := apiV2SetupConcealValueFromConfig(raw, "selected", 1, 0); got != nil {
+				t.Fatal("missing request must omit member")
+			}
+		})
+	}
+	for _, raw := range []cty.Value{cty.NilVal, cty.NullVal(cty.DynamicPseudoType), cty.UnknownVal(cty.DynamicPseudoType)} {
+		if got := apiV2SetupConcealValueFromConfig(raw, "selected", 0, 0); got != nil {
+			t.Fatal("missing config must omit member")
+		}
 	}
 }

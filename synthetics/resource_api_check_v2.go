@@ -112,6 +112,11 @@ func resourceApiCheckV2() *schema.Resource {
 										Optional: true,
 										Elem: &schema.Resource{
 											Schema: map[string]*schema.Schema{
+												"conceal_value": {
+													Type:        schema.TypeBool,
+													Optional:    true,
+													Description: "Conceal the saved variable value in API test results. Applies to save, javascript, extract_json, extract_html, and extract_xml setup steps. Independent of API capture settings.",
+												},
 												"extractor": {
 													Type:     schema.TypeString,
 													Optional: true,

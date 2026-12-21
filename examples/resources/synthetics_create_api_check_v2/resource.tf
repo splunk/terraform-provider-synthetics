@@ -34,10 +34,11 @@ resource "synthetics_create_api_check_v2" "full_api_v2_foo_check" {
         variable = "extractsetupvar"
       }
       setup {
-        name = "Save Response Body"
-        type = "save"
-        value = "{{response.body}}"
-        variable = "savesetupvar"
+        name          = "Save a concealed value"
+        type          = "save"
+        value         = "sample value"
+        variable      = "saved_value"
+        conceal_value = true
       }
       setup {
         name = "JS Run"

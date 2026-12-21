@@ -122,6 +122,7 @@ Read-Only:
 Read-Only:
 
 - `code` (String)
+- `conceal_value` (Boolean)
 - `extractor` (String)
 - `name` (String)
 - `source` (String)

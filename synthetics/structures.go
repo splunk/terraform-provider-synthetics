@@ -1469,6 +1469,10 @@ func flattenSetupData(checkSetup *[]sc2.Setup) []interface{} {
 				cl["value"] = checkSetup.Value
 			}
 
+			if checkSetup.ConcealValue != nil {
+				cl["conceal_value"] = *checkSetup.ConcealValue
+			}
+
 			cls[i] = cl
 		}
 
@@ -1793,11 +1797,39 @@ func buildApiV2Data(d *schema.ResourceData) sc2.ApiCheckV2Input {
 			apiv2.Test.Locationids = buildLocationIdData(api["location_ids"].([]interface{}))
 			apiv2.Test.Name = api["name"].(string)
 			apiv2.Test.Requests = buildRequestsData(api["requests"].(([]interface{})))
+			// The SDK reads omitted booleans as false. Use raw config to preserve omission on writes.
+			for i := range apiv2.Test.Requests {
+				for j := range apiv2.Test.Requests[i].Setup {
+					apiv2.Test.Requests[i].Setup[j].ConcealValue = apiV2SetupConcealValueFromConfig(d.GetRawConfig(), api["name"].(string), i, j)
+				}
+			}
 			apiv2.Test.Schedulingstrategy = api["scheduling_strategy"].(string)
 			apiv2.Test.Customproperties = buildCustomPropertiesData(api["custom_properties"].(*schema.Set))
 		}
 	}
 	return apiv2
+}
+
+func apiV2SetupConcealValueFromConfig(raw cty.Value, name string, requestIndex, setupIndex int) *bool {
+	tests, err := cty.GetAttrPath("test").Apply(raw)
+	if err != nil || tests.IsNull() || !tests.IsKnown() {
+		return nil
+	}
+	it := tests.ElementIterator()
+	for it.Next() {
+		_, block := it.Element()
+		configuredName, err := cty.GetAttrPath("name").Apply(block)
+		if err != nil || configuredName.IsNull() || !configuredName.IsKnown() || configuredName.AsString() != name {
+			continue
+		}
+		value, err := cty.GetAttrPath("requests").IndexInt(requestIndex).GetAttr("setup").IndexInt(setupIndex).GetAttr("conceal_value").Apply(block)
+		if err != nil || value.IsNull() || !value.IsKnown() || !value.Type().Equals(cty.Bool) {
+			return nil
+		}
+		conceal := value.True()
+		return &conceal
+	}
+	return nil
 }
 
 func buildBrowserV2Data(d *schema.ResourceData) (sc2.BrowserCheckV2Input, error) {
