@@ -15,6 +15,14 @@
 package synthetics
 
 import (
+	"encoding/json"
+	"fmt"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -390,5 +398,172 @@ func TestFlattenAPIRequestConfigurationIncludesCertificateID(t *testing.T) {
 	block := flattened[0].(map[string]interface{})
 	if got := block["certificate_id"]; got != 123 {
 		t.Fatalf("certificate_id = %#v, want 123", got)
+	}
+}
+
+func TestAPISetupConcealLifecycle(t *testing.T) {
+	if os.Getenv("SYNTHETICS_TEST_TERRAFORM_CLI") != "1" {
+		t.Skip("set SYNTHETICS_TEST_TERRAFORM_CLI=1 to exercise Terraform CLI")
+	}
+	binary := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	if binary == "" {
+		binary = "terraform"
+	}
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TF_ACC_TERRAFORM_PATH", path)
+	for _, test := range []struct {
+		name, choice     string
+		importRemoteTrue bool
+	}{
+		{name: "omitted"}, {name: "explicit false", choice: "false"}, {name: "explicit true", choice: "true"}, {name: "omitted replaces remote true", importRemoteTrue: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const address = "synthetics_create_api_check_v2.check"
+			const attr = "test.0.requests.0.setup.0.conceal_value"
+			var mu sync.Mutex
+			exists := test.importRemoteTrue
+			writes := 0
+			var wireChoices []string
+			check := map[string]interface{}{"id": 42, "name": "original", "active": true, "deviceId": 1, "frequency": 5, "locationIds": []string{"aws-us-east-1"}, "schedulingStrategy": "round_robin", "automaticRetries": 0, "requests": []interface{}{map[string]interface{}{"configuration": map[string]interface{}{"name": "request", "url": "https://example.com", "requestMethod": "GET"}, "setup": []interface{}{map[string]interface{}{"name": "save", "type": "save", "value": "sample", "variable": "saved", "concealValue": true}}, "validations": []interface{}{}}}}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.URL.Path == "/v2/synthetics/devices" && r.Method == http.MethodGet {
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{"devices": []interface{}{map[string]interface{}{"id": 1, "name": "Desktop"}}})
+					return
+				}
+				const collection = "/v2/synthetics/v2/tests/api"
+				if r.Method == http.MethodPost {
+					if r.URL.Path != collection || exists {
+						http.Error(w, "unexpected create", 400)
+						return
+					}
+				} else if r.URL.Path != collection+"/42" || !exists {
+					http.NotFound(w, r)
+					return
+				}
+				switch r.Method {
+				case http.MethodGet:
+				case http.MethodPost, http.MethodPut:
+					var body struct {
+						Test map[string]interface{} `json:"test"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						http.Error(w, "invalid body", 400)
+						return
+					}
+					requests := body.Test["requests"].([]interface{})
+					setup := requests[0].(map[string]interface{})["setup"].([]interface{})[0].(map[string]interface{})
+					value, present := setup["concealValue"]
+					choice := ""
+					if present {
+						choice = fmt.Sprint(value)
+					}
+					wireChoices = append(wireChoices, choice)
+					// The API replaces the requests array on update.
+					check = body.Test
+					check["id"] = 42
+					exists = true
+					writes++
+					if r.Method == http.MethodPut {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					w.WriteHeader(http.StatusCreated)
+				case http.MethodDelete:
+					exists = false
+					w.WriteHeader(http.StatusNoContent)
+					return
+				default:
+					http.Error(w, "unexpected method", 405)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{"test": check})
+			}))
+			defer server.Close()
+			config := func(name, choice string) string {
+				option := ""
+				if choice != "" {
+					option = "conceal_value = " + choice
+				}
+				return fmt.Sprintf(`
+provider "synthetics" {
+ apikey = "fixture-token"
+ realm = "local"
+ apiurl = %q
+}
+resource "synthetics_create_api_check_v2" "check" {
+ test {
+  name = %q
+  active = true
+  device_id = 1
+  frequency = 5
+  location_ids = ["aws-us-east-1"]
+  scheduling_strategy = "round_robin"
+  requests {
+   configuration {
+    name = "request"
+    request_method = "GET"
+    url = "https://example.com"
+   }
+   setup {
+    name = "save"
+    type = "save"
+    value = "sample"
+    variable = "saved"
+    %s
+   }
+  }
+ }
+}
+data "synthetics_api_v2_check" "saved" {
+ depends_on = [synthetics_create_api_check_v2.check]
+ test { id = tonumber(synthetics_create_api_check_v2.check.id) }
+}
+`, server.URL, name, option)
+			}
+			checks := func(want string) resource.TestCheckFunc {
+				return resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr(address, "id", "42"), resource.TestCheckResourceAttr(address, attr, want),
+					resource.TestCheckResourceAttr("data.synthetics_api_v2_check.saved", attr, want),
+				)
+			}
+			want := test.choice
+			if want == "" {
+				want = "false"
+			}
+			initial := config("original", test.choice)
+			var steps []resource.TestStep
+			expectedWires := []string{}
+			if test.importRemoteTrue {
+				steps = append(steps, resource.TestStep{Config: initial, ResourceName: address, ImportState: true, ImportStateId: "42", ImportStatePersist: true})
+			} else {
+				steps = append(steps, resource.TestStep{Config: initial, Check: checks(want)}, resource.TestStep{Config: initial, PlanOnly: true})
+				expectedWires = append(expectedWires, test.choice)
+			}
+			renamed := config("renamed", test.choice)
+			steps = append(steps, resource.TestStep{Config: renamed, Check: checks(want)}, resource.TestStep{Config: renamed, PlanOnly: true})
+			expectedWires = append(expectedWires, test.choice)
+			finalConfig := renamed
+			if test.choice != "" {
+				next := "true"
+				if test.choice == "true" {
+					next = "false"
+				}
+				finalConfig = config("renamed", next)
+				steps = append(steps, resource.TestStep{Config: finalConfig, Check: checks(next)}, resource.TestStep{Config: finalConfig, PlanOnly: true})
+				expectedWires = append(expectedWires, next)
+			}
+			steps = append(steps, resource.TestStep{ResourceName: address, ImportState: true, ImportStateVerify: true}, resource.TestStep{Config: finalConfig, PlanOnly: true})
+			resource.UnitTest(t, resource.TestCase{ProviderFactories: map[string]func() (*schema.Provider, error){"synthetics": func() (*schema.Provider, error) { return Provider(), nil }}, Steps: steps})
+			mu.Lock()
+			defer mu.Unlock()
+			if fmt.Sprint(wireChoices) != fmt.Sprint(expectedWires) || writes != len(expectedWires) {
+				t.Errorf("wire choices=%q in %d writes; want %q", wireChoices, writes, expectedWires)
+			}
+		})
 	}
 }

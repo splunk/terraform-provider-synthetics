@@ -49,10 +49,11 @@ resource "synthetics_create_api_check_v2" "full_api_v2_foo_check" {
         variable = "extractsetupvar"
       }
       setup {
-        name = "Save Response Body"
-        type = "save"
-        value = "{{response.body}}"
-        variable = "savesetupvar"
+        name          = "Save a concealed value"
+        type          = "save"
+        value         = "sample value"
+        variable      = "saved_value"
+        conceal_value = true
       }
       setup {
         name = "JS Run"
@@ -214,6 +215,7 @@ Optional:
 Optional:
 
 - `code` (String)
+- `conceal_value` (Boolean) Conceal the saved variable value in API test results. Applies to save, javascript, extract_json, extract_html, and extract_xml setup steps. Independent of API capture settings.
 - `extractor` (String)
 - `name` (String)
 - `source` (String)
